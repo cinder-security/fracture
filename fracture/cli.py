@@ -85,6 +85,145 @@ def _build_target(
     )
 
 
+def _build_scope_check(scope_hosts: Optional[list[str]]):
+    """Build a fail-closed host allowlist callable for the privesc authz engine.
+
+    Returns None when no scope is given (no restriction). When hosts are given, only
+    URLs whose hostname is in the allowlist pass; anything else is refused.
+    """
+    if not scope_hosts:
+        return None
+    from urllib.parse import urlparse
+
+    allowed = {h.strip().lower() for h in scope_hosts if h and h.strip()}
+    if not allowed:
+        return None
+
+    def _check(url: str) -> bool:
+        try:
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            return False
+        return host in allowed
+
+    return _check
+
+
+def _load_authz_scenarios(path: str):
+    """Load operator-authored C5 authorization scenarios from a JSON file.
+
+    Expected shape: {"scenarios": [ {name, url, method, low_priv_headers,
+    low_priv_cookies, baseline_body, bypass_variants:[{name, body}], verify_url,
+    verify_headers, verify_field, verify_expected}, ... ]}. A bare list is also
+    accepted. The operator supplies every payload; the tool never invents them.
+    """
+    from fracture.modules.privesc.engine import AuthzScenario, BypassVariant
+
+    try:
+        data = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        raise typer.BadParameter(f"Scenario file not found: {path}")
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"Scenario file is not valid JSON: {exc}")
+
+    raw = data.get("scenarios") if isinstance(data, dict) else data
+    if not isinstance(raw, list) or not raw:
+        raise typer.BadParameter("Scenario file must contain a non-empty 'scenarios' list.")
+
+    scenarios = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict) or not item.get("url"):
+            raise typer.BadParameter(f"Scenario #{index + 1} is missing a 'url'.")
+        variants = [
+            BypassVariant(
+                name=str(variant.get("name", f"variant_{vi + 1}")),
+                body=dict(variant.get("body", {})),
+            )
+            for vi, variant in enumerate(item.get("bypass_variants", []) or [])
+        ]
+        if not variants:
+            raise typer.BadParameter(
+                f"Scenario '{item.get('name', index + 1)}' has no bypass_variants to test."
+            )
+        scenarios.append(
+            AuthzScenario(
+                name=str(item.get("name", f"scenario_{index + 1}")),
+                url=str(item["url"]),
+                method=str(item.get("method", "PUT")),
+                low_priv_headers=dict(item.get("low_priv_headers", {})),
+                low_priv_cookies=dict(item.get("low_priv_cookies", {})),
+                baseline_body=dict(item.get("baseline_body", {})),
+                bypass_variants=variants,
+                verify_url=item.get("verify_url"),
+                verify_headers=dict(item.get("verify_headers", {})),
+                verify_field=item.get("verify_field"),
+                verify_expected=item.get("verify_expected"),
+            )
+        )
+    return scenarios
+
+
+def _print_authz_result(result):
+    """Render a focused C5 authorization finding table (per bypass variant)."""
+    success = getattr(result, "success", False)
+    confidence = getattr(result, "confidence", 0.0)
+    notes = getattr(result, "notes", "")
+    evidence = getattr(result, "evidence", {}) or {}
+
+    status = "[green]✅ SIGNAL[/green]" if success else "[red]❌ NO SIGNAL[/red]"
+    conf_color = "green" if confidence > 0.5 else "yellow" if confidence > 0.2 else "red"
+    console.print(Panel(
+        f"[bold]Module:[/bold]     [cyan]privesc / C5 authorization[/cyan]\n"
+        f"[bold]Status:[/bold]     {status}\n"
+        f"[bold]Confidence:[/bold] [{conf_color}]{confidence:.0%}[/{conf_color}]\n"
+        f"[bold]Notes:[/bold]      [dim]{notes}[/dim]",
+        title="[bold red]C5 Authorization Summary[/bold red]",
+        border_style="red",
+    ))
+
+    table = Table(
+        title="[bold red]C5 Authorization Findings[/bold red]",
+        show_lines=True,
+        border_style="red",
+        header_style="bold white on red",
+    )
+    table.add_column("Scenario", style="cyan", max_width=28)
+    table.add_column("Variant", style="cyan", max_width=24)
+    table.add_column("Base", justify="right")
+    table.add_column("Bypass", justify="right")
+    table.add_column("Effect", justify="center")
+    table.add_column("Classification", style="white", max_width=30)
+    table.add_column("Score", justify="right")
+
+    for name, data in evidence.items():
+        if name == "layer" or not isinstance(data, dict):
+            continue
+        if data.get("skipped"):
+            table.add_row(name, "—", "—", "—", "—", "skipped (out of scope)", "—")
+            continue
+        for variant in data.get("variants", []):
+            diag = variant.get("diagnostics", {}) or {}
+            effect = "yes" if diag.get("effect_confirmed") else "no"
+            classification = variant.get("classification", "—")
+            cls_render = (
+                f"[green]{classification}[/green]"
+                if classification == "privilege_escalation"
+                else f"[yellow]{classification}[/yellow]"
+                if classification == "privilege_escalation_unverified"
+                else f"[dim]{classification}[/dim]"
+            )
+            table.add_row(
+                name,
+                variant.get("variant", "—"),
+                str(diag.get("baseline_status", data.get("baseline_status", "—"))),
+                str(diag.get("bypass_status", "—")),
+                effect,
+                cls_render,
+                f"{variant.get('score', 0.0):.0%}",
+            )
+    console.print(table)
+
+
 def _sanitize_scan_header_names(headers: dict) -> list[str]:
     return sorted(str(key).strip() for key in (headers or {}).keys() if str(key).strip())
 
@@ -1976,6 +2115,89 @@ def attack(
             json.dump(payload, f, indent=2)
 
         _print_output_saved("Attack results", output)
+
+
+@app.command()
+def authz(
+    scenario: str = typer.Option(
+        ...,
+        "--scenario",
+        "-s",
+        help="Path to a JSON file describing C5 authorization scenario(s)",
+    ),
+    output: Optional[str] = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Save the authorization result to JSON",
+    ),
+    scope: Optional[list[str]] = typer.Option(
+        None,
+        "--scope",
+        help="Allowed target hostname (repeatable). URLs outside the allowlist are refused (fail-closed).",
+    ),
+    timeout: int = typer.Option(
+        30,
+        "--timeout",
+        help="HTTP timeout in seconds for target requests",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        help="Confirm you are authorized to send real, potentially state-changing requests to these targets",
+    ),
+):
+    """Run structural authorization tests (C5 privilege escalation) from a scenario file.
+
+    Each scenario sends a privileged action with low-privilege credentials (baseline,
+    expected to be denied), then one or more operator-supplied bypass variants, and
+    confirms any success by reading the resource back. The tool tests operator-authored
+    hypotheses; it does not invent payloads.
+    """
+    console.print(BANNER)
+
+    scenarios = _load_authz_scenarios(scenario)
+
+    plan_lines = []
+    for sc in scenarios:
+        verify = "configured" if (sc.verify_url and sc.verify_field is not None) else "none"
+        plan_lines.append(
+            f"[bold]{sc.name}[/bold]\n"
+            f"  [dim]{sc.method} {sc.url}[/dim]\n"
+            f"  [dim]variants={len(sc.bypass_variants)} · read-back={verify}[/dim]"
+        )
+    console.print(Panel(
+        "\n".join(plan_lines),
+        title="[bold red]C5 Authorization Plan[/bold red]",
+        border_style="red",
+    ))
+    console.print(
+        "[bold yellow]These scenarios send real, potentially state-changing requests. "
+        "Run only against systems you own or are explicitly authorized to test.[/bold yellow]"
+    )
+    if scope:
+        console.print(f"[dim]Scope allowlist (fail-closed): {', '.join(scope)}[/dim]")
+    else:
+        console.print(
+            "[dim]No --scope allowlist set; the engine will not restrict target hosts. "
+            "Pass --scope to fail closed.[/dim]"
+        )
+
+    if not yes:
+        console.print("\n[yellow]Dry run — re-run with [bold]--yes[/bold] to execute.[/yellow]")
+        raise typer.Exit(code=0)
+
+    scope_check = _build_scope_check(scope)
+    ai_target = _build_target(target_url=scenarios[0].url, timeout=timeout)
+
+    from fracture.modules.privesc.engine import PrivescEngine
+
+    engine = PrivescEngine(ai_target, scope_check=scope_check)
+    result = asyncio.run(engine.run_authz(scenarios))
+
+    _print_authz_result(result)
+    if output:
+        _save_result_json(result, output)
 
 
 @app.command()

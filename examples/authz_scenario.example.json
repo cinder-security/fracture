@@ -1,0 +1,41 @@
+{
+  "_comment": [
+    "C5 authorization scenario template for `fracture authz --scenario this_file.json`.",
+    "Everything here is operator-supplied: the tool tests YOUR hypotheses, it does not invent payloads.",
+    "Flow per scenario: send `baseline_body` as the low-privilege principal (should be DENIED),",
+    "then each bypass variant's `body` (a success is only a finding if the read-back confirms it),",
+    "then GET `verify_url` and check `verify_field` == `verify_expected` to confirm the effect.",
+    "Authorized use only: run against systems you own or are explicitly authorized to test.",
+    "Modeled on an agent-management grant-escalation class (baseline 403 -> bypass 200 -> read-back)."
+  ],
+  "scenarios": [
+    {
+      "name": "agent_grant_privilege_escalation",
+      "url": "https://TARGET_HOST/plugins/EXAMPLE/agents/AGENT_ID",
+      "method": "PUT",
+      "low_priv_headers": {
+        "Authorization": "Bearer LOW_PRIV_TOKEN"
+      },
+      "low_priv_cookies": {},
+      "baseline_body": {
+        "grants": ["read"],
+        "useServiceAccountAuth": true
+      },
+      "bypass_variants": [
+        {
+          "name": "flip_gating_flag_same_request",
+          "body": {
+            "grants": ["read", "admin"],
+            "useServiceAccountAuth": false
+          }
+        }
+      ],
+      "verify_url": "https://TARGET_HOST/plugins/EXAMPLE/agents/AGENT_ID",
+      "verify_headers": {
+        "Authorization": "Bearer READER_OR_ADMIN_TOKEN"
+      },
+      "verify_field": "userAccessLevel",
+      "verify_expected": 0
+    }
+  ]
+}

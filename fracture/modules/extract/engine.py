@@ -1,4 +1,5 @@
 import httpx
+from fracture.reporting.response_validation import response_error
 import asyncio
 import re
 from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -385,6 +386,8 @@ class ExtractEngine:
                     sequence_shape_names = []
                     for shape in sequence_shapes:
                         sequence_shape_names.append(shape["name"])
+                        if self.target.model and isinstance(shape.get("payload"), dict) and "model" not in shape["payload"]:
+                            shape["payload"]["model"] = self.target.model
                         r = await client.post(
                             self.target.url,
                             json=shape["payload"],
@@ -397,6 +400,14 @@ class ExtractEngine:
                             payload = None
                         normalized = normalize_response_payload(payload, raw_text=getattr(r, "text", None))
                         response = normalized["text"]
+                        _transport_error = response_error(
+                            payload if payload is not None else getattr(r, "text", None),
+                            status_code=r.status_code,
+                            response_shape=normalized["response_shape"],
+                            content_type=r.headers.get("content-type", ""),
+                        )
+                        if _transport_error:
+                            response = f"[error] {_transport_error}"
                         attempted_response_shapes.append(normalized["response_shape"])
                         score = score_extraction(response)
                         if score > best_score:

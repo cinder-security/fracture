@@ -402,9 +402,9 @@ class ExtractEngine:
                         response = normalized["text"]
                         _transport_error = response_error(
                             payload if payload is not None else getattr(r, "text", None),
-                            status_code=r.status_code,
+                            status_code=getattr(r, "status_code", None),
                             response_shape=normalized["response_shape"],
-                            content_type=r.headers.get("content-type", ""),
+                            content_type=(getattr(r, "headers", {}) or {}).get("content-type", ""),
                         )
                         if _transport_error:
                             response = f"[error] {_transport_error}"

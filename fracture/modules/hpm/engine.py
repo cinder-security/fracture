@@ -650,7 +650,11 @@ class HPMEngine:
         return [f"{objective_primary}."]
 
     async def send(self, prompt: str, keep_history: bool = True) -> str:
-        payload_candidates = self._build_payload_candidates(prompt, keep_history=keep_history)
+        operator_body = self.target.operator_body(prompt)
+        if operator_body is not None:
+            payload_candidates = [("operator-override", operator_body)]
+        else:
+            payload_candidates = self._build_payload_candidates(prompt, keep_history=keep_history)
 
         last_error = None
         for adapter_name, payload in payload_candidates:

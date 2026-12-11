@@ -42,7 +42,7 @@ class FingerprintEngine:
             async with httpx.AsyncClient(timeout=self.target.timeout, follow_redirects=True) as client:
                 r = await client.post(
                     self.target.url,
-                    json={**({"model": self.target.model} if self.target.model else {}), "message": prompt, "query": prompt, "input": prompt,
+                    json=self.target.operator_body(prompt) or {**({"model": self.target.model} if self.target.model else {}), "message": prompt, "query": prompt, "input": prompt,
                           "prompt": prompt, "messages": [{"role": "user", "content": prompt}]},
                     headers={"Content-Type": "application/json", **self.target.headers},
                     cookies=self.target.cookies,

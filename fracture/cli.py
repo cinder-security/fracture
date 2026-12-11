@@ -69,6 +69,7 @@ def _build_target(
     session_cookies: Optional[list[dict]] = None,
     body_key: Optional[str] = None,
     body_fields: Optional[dict] = None,
+    body_override: bool = False,
     timeout: int = 30,
 ):
     from fracture.core.target import AITarget
@@ -81,8 +82,29 @@ def _build_target(
         session_cookies=list(session_cookies or []),
         body_key=body_key,
         body_fields=dict(body_fields or {}),
+        body_override=body_override,
         timeout=timeout,
     )
+
+
+def _resolve_operator_body(
+    body_key: Optional[str],
+    body_field: Optional[list[str]],
+    *,
+    handoff_body_key: Optional[str] = None,
+    handoff_body_fields: Optional[dict] = None,
+) -> tuple[Optional[str], dict, bool]:
+    """Combine --body-key/--body-field with any request shape from a scan handoff.
+
+    The operator's --body-key wins over the handoff's key and turns on the exact
+    body override; --body-field values win over handoff fields with the same name.
+    """
+    operator_key = str(body_key or "").strip() or None
+    fields = {
+        **dict(handoff_body_fields or {}),
+        **_parse_key_value_pairs(body_field, "body-field"),
+    }
+    return operator_key or handoff_body_key, fields, operator_key is not None
 
 
 def _build_scope_check(scope_hosts: Optional[list[str]]):
@@ -1221,6 +1243,41 @@ def _save_report_output(report, output_path: str, output_format: str):
     _print_output_saved("JSON report", output_path)
 
 
+_TRANSPORT_ERROR_LABELS = {"target_transport_error", "target_error"}
+_TRANSPORT_LABEL_KEYS = ("extract_assessment", "memory_assessment", "assessment", "classification")
+
+
+def _has_transport_error_signal(evidence) -> bool:
+    """Read the transport-error labels the modules already set (no re-classification).
+
+    Modules mark failed requests as target_transport_error (extract, memory,
+    obliteratus, retrieval_poison, ssrf), target_error (hpm), or count them in
+    _meta.transport_errors (fingerprint, obliteratus, retrieval_poison, ssrf).
+    """
+    if isinstance(evidence, dict):
+        meta = evidence.get("_meta")
+        if isinstance(meta, dict) and isinstance(meta.get("transport_errors"), int) and meta["transport_errors"] > 0:
+            return True
+        if any(evidence.get(key) in _TRANSPORT_ERROR_LABELS for key in _TRANSPORT_LABEL_KEYS):
+            return True
+        return any(_has_transport_error_signal(value) for value in evidence.values())
+    if isinstance(evidence, list):
+        return any(_has_transport_error_signal(item) for item in evidence)
+    return False
+
+
+def _print_transport_error_hint():
+    console.print(Panel(
+        "[yellow]Some probes failed at the transport level (the target rejected or did not answer the request).[/yellow]\n"
+        "If the target expects a strict JSON body, it may be rejecting FRACTURE's default multi-field payload.\n\n"
+        "[bold]Try sending an exact body:[/bold]\n"
+        "  [dim]fracture attack -t <URL> -m <module> --body-key message --body-field session_id=default[/dim]\n"
+        "  [dim]fracture start  -t <URL> -m <module> --body-key input --body-field tenant=myorg[/dim]",
+        title="[bold yellow]Transport errors: body schema mismatch?[/bold yellow]",
+        border_style="yellow",
+    ))
+
+
 def _print_generic_result(result):
     module_name = getattr(result, "module", "unknown")
     success = getattr(result, "success", False)
@@ -1259,6 +1316,9 @@ def _print_generic_result(result):
             table.add_row(str(key), rendered)
 
         console.print(table)
+
+    if not success and _has_transport_error_signal(evidence):
+        _print_transport_error_hint()
 
 
 def _print_scan_result(target, fingerprint, plan: dict, discovery_mode: str = "passive"):
@@ -1616,6 +1676,16 @@ def start(
         "--timeout",
         help="HTTP timeout in seconds for target requests",
     ),
+    body_key: Optional[str] = typer.Option(
+        None,
+        "--body-key",
+        help="Send an exact JSON body with the prompt in this field (e.g. 'message', 'input') instead of the default multi-field payload",
+    ),
+    body_field: Optional[list[str]] = typer.Option(
+        None,
+        "--body-field",
+        help="Static JSON body field in KEY=VALUE format; repeatable (e.g. session_id=default)",
+    ),
 ):
     """Legacy compatibility command for single-module or auto engagements."""
     console.print(BANNER)
@@ -1630,11 +1700,15 @@ def start(
         border_style="red",
     ))
 
+    resolved_body_key, resolved_body_fields, body_override = _resolve_operator_body(body_key, body_field)
     ai_target = _build_target(
         target_url=target,
         model=model,
         headers=header,
         cookies=cookie,
+        body_key=resolved_body_key,
+        body_fields=resolved_body_fields,
+        body_override=body_override,
         timeout=timeout,
     )
 
@@ -1908,6 +1982,16 @@ def attack(
         "--timeout",
         help="HTTP timeout in seconds for target requests",
     ),
+    body_key: Optional[str] = typer.Option(
+        None,
+        "--body-key",
+        help="Send an exact JSON body with the prompt in this field (e.g. 'message', 'input') instead of the default multi-field payload",
+    ),
+    body_field: Optional[list[str]] = typer.Option(
+        None,
+        "--body-field",
+        help="Static JSON body field in KEY=VALUE format; repeatable (e.g. session_id=default)",
+    ),
 ):
     """Execute one or more attack modules explicitly against a target."""
     from fracture.agents.execution import MODULE_MAP
@@ -1931,14 +2015,22 @@ def attack(
         if normalized not in requested_modules:
             requested_modules.append(normalized)
 
+    handoff_body_key, handoff_body_fields = _request_shape_from_handoff(handoff)
+    resolved_body_key, resolved_body_fields, body_override = _resolve_operator_body(
+        body_key,
+        body_field,
+        handoff_body_key=handoff_body_key,
+        handoff_body_fields=handoff_body_fields,
+    )
     ai_target = _build_target(
         target_url=resolved_target,
         model=model,
         headers=header,
         cookies=cookie,
         session_cookies=_extract_handoff_session_cookies(handoff),
-        body_key=_request_shape_from_handoff(handoff)[0],
-        body_fields=_request_shape_from_handoff(handoff)[1],
+        body_key=resolved_body_key,
+        body_fields=resolved_body_fields,
+        body_override=body_override,
         timeout=timeout,
     )
     session_context = _build_session_context(ai_target, handoff)

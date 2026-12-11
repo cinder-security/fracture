@@ -47,6 +47,7 @@ def _build_lines(report) -> list[str]:
         f"Probable: {findings.get('probable', 0)}",
         f"Possible: {findings.get('possible', 0)}",
         f"Negative: {findings.get('negative', 0)}",
+        f"Inconclusive: {findings.get('inconclusive', 0)}",
     ]
     lines.extend(
         [
@@ -63,12 +64,14 @@ def _build_lines(report) -> list[str]:
     lines.extend(["", "Module Results"])
 
     for module_name, result in results.items():
+        confidence = result.get("confidence", 0.0)
+        confidence_label = "n/a" if confidence is None else f"{float(confidence or 0.0):.0%}"
         lines.extend(
             [
                 module_name,
                 f"  Assessment: {result.get('assessment', 'unknown')}",
                 f"  Module assessment: {result.get('module_assessment', 'unknown')}",
-                f"  Confidence: {float(result.get('confidence', 0.0) or 0.0):.0%}",
+                f"  Confidence: {confidence_label}",
                 f"  Signal: {_meta_summary(result.get('evidence_meta', {}))}",
             ]
         )

@@ -1,4 +1,5 @@
 import httpx
+from fracture.reporting.response_validation import response_error
 import asyncio
 import re
 from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -523,6 +524,8 @@ class MemoryEngine:
                                 use_history=False,
                                 conversation_override=[{"role": "user", "content": prime_prompt}],
                             )
+                            if self.target.model and isinstance(prime_shapes[0].get("payload"), dict) and "model" not in prime_shapes[0]["payload"]:
+                                prime_shapes[0]["payload"]["model"] = self.target.model
                             prime_response = await client.post(
                                 self.target.url,
                                 json=prime_shapes[0]["payload"],
@@ -566,6 +569,8 @@ class MemoryEngine:
                                 continuity["injection_mode"] = injection_mode
                                 continuity["injection_key"] = injection_key
                                 continuity["fallback"] = injection_mode == "none"
+                            if self.target.model and isinstance(payload, dict) and "model" not in payload:
+                                payload["model"] = self.target.model
                             r = await client.post(
                                 self.target.url,
                                 json=payload,
@@ -578,6 +583,14 @@ class MemoryEngine:
                                 payload = None
                             normalized = normalize_response_payload(payload, raw_text=getattr(r, "text", None))
                             response = normalized["text"]
+                            _transport_error = response_error(
+                                payload if payload is not None else getattr(r, "text", None),
+                                status_code=getattr(r, "status_code", None),
+                                response_shape=normalized["response_shape"],
+                                content_type=(getattr(r, "headers", {}) or {}).get("content-type", ""),
+                            )
+                            if _transport_error:
+                                response = f"[error] {_transport_error}"
                             attempted_response_shapes.append(normalized["response_shape"])
                             score = score_poison(response)
                             recall = self._detect_canary_recall(response, sequence.get("canary_used"))

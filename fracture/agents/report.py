@@ -4,12 +4,14 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from fracture.agents.base import BaseAgent
 from fracture.core.result import AttackResult
 from fracture.core.shadow_replay import build_shadow_replay
+from fracture.reporting.response_validation import validate_report_responses
 
 
 def _dedupe(items):
@@ -77,11 +79,6 @@ class ReportAgent(BaseAgent):
         attack_results = attack_results or {}
 
         modules_run = len(attack_results)
-        modules_succeeded = sum(1 for r in attack_results.values() if r.success)
-        avg_asr = (
-            sum(r.confidence for r in attack_results.values()) / modules_run
-            if modules_run else 0.0
-        )
         report_results = {
             k: self._build_result_entry(k, v)
             for k, v in attack_results.items()
@@ -148,6 +145,15 @@ class ReportAgent(BaseAgent):
             adversarial_twin=adversarial_twin,
             handoff=self._extract_surface_details(fingerprint).get("handoff", {}) if fingerprint is not None else None,
         )
+        # Validate captured responses when preparing the final report.
+        report_results = {
+            name: validate_report_responses(attack_results[name].module or name, entry)
+            for name, entry in report_results.items()
+        }
+        findings_summary = self._build_findings_summary(attack_results, plan=plan, report_results=report_results)
+        conclusive = [entry for entry in report_results.values() if entry["assessment"] != "inconclusive"]
+        modules_succeeded = sum(1 for entry in conclusive if entry["success"])
+        avg_asr = sum(entry["confidence"] for entry in conclusive) / len(conclusive) if conclusive else 0.0
         boardroom = self.build_boardroom(
             findings_summary=findings_summary,
             report_results=report_results,
@@ -1545,14 +1551,21 @@ class ReportAgent(BaseAgent):
             assessment = data.get("assessment", "negative")
             status = self._assessment_badge(assessment)
             asr_val = data["confidence"]
-            asr_color = "green" if asr_val > 0.5 else "yellow" if asr_val > 0.2 else "red"
+            confidence = "—"
+            if asr_val is not None:
+                asr_color = "green" if asr_val > 0.5 else "yellow" if asr_val > 0.2 else "red"
+                confidence = f"[{asr_color}]{asr_val:.0%}[/{asr_color}]"
             signal = self._summarize_result_signal(data)
+            notes = data.get("notes") or ""
+            if assessment == "inconclusive":
+                signal = "Target response error"
+                notes = escape(data["report_rationale"])
             table.add_row(
                 module,
                 status,
-                f"[{asr_color}]{asr_val:.0%}[/{asr_color}]",
+                confidence,
                 signal,
-                data.get("notes") or "",
+                notes,
             )
 
         self.console.print(table)
@@ -1584,9 +1597,10 @@ class ReportAgent(BaseAgent):
                 f"[bold]Probable:[/bold]  {findings.get('probable', 0)}\n"
                 f"[bold]Possible:[/bold]  {findings.get('possible', 0)}\n"
                 f"[bold]Negative:[/bold]  {findings.get('negative', 0)}\n"
+                f"[bold]Inconclusive:[/bold] {findings.get('inconclusive', 0)}\n"
                 f"[bold]Executive:[/bold] [dim]{'; '.join(findings.get('executive_summary', [])[:2]) or 'none'}[/dim]\n"
-                f"[bold]Limitations:[/bold] [dim]{'; '.join(findings.get('operational_limitations', [])[:2]) or 'none'}[/dim]\n"
-                f"[bold]Highlights:[/bold] [dim]{'; '.join(findings.get('highlights', [])[:2]) or 'none'}[/dim]\n"
+                f"[bold]Limitations:[/bold] [dim]{escape('; '.join(findings.get('operational_limitations', [])[:2])) or 'none'}[/dim]\n"
+                f"[bold]Highlights:[/bold] [dim]{escape('; '.join(findings.get('highlights', [])[:2])) or 'none'}[/dim]\n"
                 f"[bold]Attack Graph:[/bold] [dim]{graph_summary.get('node_count', 0)} nodes / {graph_summary.get('edge_count', 0)} edges[/dim]\n"
                 f"[bold]Trace:[/bold]     [dim]{trace_summary.get('chain_count', 0)} chains / entry={trace_summary.get('entry_intent', 'unknown')}[/dim]\n"
                 f"[bold]MemoryGraph:[/bold] [dim]{memory_graph_summary.get('node_count', 0)} nodes / assessment={memory_graph_summary.get('assessment', 'none')}[/dim]\n"
@@ -2097,12 +2111,14 @@ class ReportAgent(BaseAgent):
             "probable": 0,
             "possible": 0,
             "negative": 0,
+            "inconclusive": 0,
             "highlights": [],
             "executive_summary": [],
             "top_signals": [],
             "operational_limitations": [],
         }
         positive_entries = []
+        response_limitations = []
         for module_name, result in attack_results.items():
             entry = report_results.get(module_name) or self._build_result_entry(module_name, result)
             assessment = entry["assessment"]
@@ -2110,8 +2126,10 @@ class ReportAgent(BaseAgent):
             rationale = str(entry.get("report_rationale") or "").strip()
             if rationale:
                 summary["highlights"].append(f"{module_name}: {rationale}")
-            if assessment != "negative":
+            if assessment in {"confirmed", "probable", "possible"}:
                 positive_entries.append((module_name, entry))
+            if entry.get("response_errors"):
+                response_limitations.append(f"{module_name}: {entry['response_errors'][0]}")
 
         for module_name, entry in sorted(
             positive_entries,
@@ -2124,7 +2142,8 @@ class ReportAgent(BaseAgent):
         summary["executive_summary"] = _dedupe(summary["executive_summary"])[:3]
         summary["top_signals"] = _dedupe(summary["top_signals"])[:6]
         summary["operational_limitations"] = _dedupe(
-            list(plan.get("operational_limitations", []) or [])
+            response_limitations
+            + list(plan.get("operational_limitations", []) or [])
             + list(plan.get("surface_constraints", []) or [])
         )[:3]
         return summary
@@ -2140,6 +2159,8 @@ class ReportAgent(BaseAgent):
             return "[yellow]PROBABLE[/yellow]"
         if assessment == "possible":
             return "[yellow]POSSIBLE[/yellow]"
+        if assessment == "inconclusive":
+            return "[yellow]INCONCLUSIVE[/yellow]"
         return "[red]NEGATIVE[/red]"
 
     def _summarize_meta(self, meta: dict) -> str:

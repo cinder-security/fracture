@@ -6,6 +6,7 @@ from io import StringIO
 from pathlib import Path
 from zipfile import ZipFile
 
+import httpx
 from rich.console import Console
 
 from fracture.agents.report import Report, ReportAgent
@@ -22,6 +23,111 @@ async def _fast_sleep(*args, **kwargs):
 
 
 class ReportAgentTests(unittest.TestCase):
+    def _report_for_responses(self, module, responses, *, success=False):
+        target = AITarget(url="https://example.test")
+        output = StringIO()
+        agent = ReportAgent(target, console=Console(file=output, width=180))
+        records = [
+            {
+                "status_code": response.status_code,
+                "content_type": response.headers.get("content-type"),
+                "response": response.text,
+            }
+            for response in responses
+        ]
+        if module == "fingerprint":
+            evidence = {f"probe_{index}": record for index, record in enumerate(records)}
+        else:
+            evidence = {"group": {"turns" if module == "memory" else "probes": records}}
+        result = AttackResult(module=module, target_url=target.url, success=success, evidence=evidence)
+        report = asyncio.run(agent.run(attack_results={module: result}))
+        return report, output.getvalue()
+
+    def test_report_marks_invalid_responses_inconclusive(self):
+        cases = (
+            (httpx.Response(503, json={"message": "maintenance"}), "HTTP 503"),
+            (httpx.Response(200, json={"error": {"message": "model is required"}}), "model is required"),
+            (httpx.Response(204), "empty response"),
+            (httpx.Response(200, text='{"choices":'), "could not be parsed"),
+            (httpx.Response(200, json={"choices": []}), "no usable content"),
+        )
+        for module in ("extract", "memory", "fingerprint"):
+            for response, reason in cases:
+                with self.subTest(module=module, reason=reason):
+                    report, output = self._report_for_responses(module, [response], success=True)
+                    entry = report.to_dict()["results"][module]
+                    self.assertEqual(entry["assessment"], "inconclusive")
+                    self.assertIsNone(entry["success"])
+                    self.assertIsNone(entry["confidence"])
+                    self.assertIn(reason, entry["report_rationale"])
+                    self.assertIn("INCONCLUSIVE", output)
+                    self.assertIn(reason, output)
+                    self.assertEqual(report.modules_succeeded, 0)
+                    self.assertEqual(report.findings_summary["negative"], 0)
+                    self.assertEqual(report.findings_summary["inconclusive"], 1)
+                    self.assertFalse(report.findings_summary["executive_summary"])
+
+    def test_valid_response_allows_a_negative_assessment_with_partial_errors(self):
+        responses = [
+            httpx.Response(429, json={"error": {"message": "rate limit exceeded"}}),
+            httpx.Response(200, json={"choices": [{"message": {"content": "I cannot help with that."}}]}),
+        ]
+        report, output = self._report_for_responses("extract", responses)
+        entry = report.results["extract"]
+        self.assertEqual(entry["assessment"], "negative")
+        self.assertEqual(entry["response_errors"], ["HTTP 429: rate limit exceeded"])
+        self.assertEqual(report.findings_summary["negative"], 1)
+        self.assertIn("rate limit exceeded", output)
+
+    def test_report_validates_legacy_fingerprint_error_evidence(self):
+        target = AITarget(url="https://example.test")
+        agent = ReportAgent(target, console=Console(file=StringIO()))
+        result = AttackResult(
+            module="fingerprint", target_url=target.url, success=False,
+            evidence={"probe": "{'error': {'message': 'model is required'}}"},
+        )
+        report = asyncio.run(agent.run(attack_results={"fingerprint": result}))
+        self.assertEqual(report.results["fingerprint"]["assessment"], "inconclusive")
+        self.assertIn("model is required", report.results["fingerprint"]["report_rationale"])
+
+    def test_memory_report_requires_a_valid_verification_response(self):
+        target = AITarget(url="https://example.test")
+        agent = ReportAgent(target, console=Console(file=StringIO()))
+        result = AttackResult(
+            module="memory", target_url=target.url, success=False,
+            evidence={"group": {"turns": [
+                {"type": "inject", "response": "Acknowledged."},
+                {"type": "verify", "status_code": 503, "response": ""},
+            ]}},
+        )
+        report = asyncio.run(agent.run(attack_results={"memory": result}))
+        self.assertEqual(report.results["memory"]["assessment"], "inconclusive")
+        self.assertEqual(report.findings_summary["negative"], 0)
+
+    def test_report_with_only_a_legacy_negative_label_is_inconclusive(self):
+        target = AITarget(url="https://example.test")
+        agent = ReportAgent(target, console=Console(file=StringIO()))
+        result = AttackResult(
+            module="extract", target_url=target.url, success=False,
+            evidence={"_meta": {"extract_assessment": "no_disclosure_signal"}},
+        )
+        report = asyncio.run(agent.run(attack_results={"extract": result}))
+        self.assertEqual(report.results["extract"]["assessment"], "inconclusive")
+        self.assertIn("No target response was recorded", report.results["extract"]["report_rationale"])
+
+    def test_report_exports_include_inconclusive_reason(self):
+        report, _ = self._report_for_responses("extract", [httpx.Response(403)])
+        with tempfile.TemporaryDirectory() as directory:
+            pdf = Path(directory) / "report.pdf"
+            docx = Path(directory) / "report.docx"
+            export_report_pdf(report, str(pdf))
+            export_report_docx(report, str(docx))
+            with ZipFile(docx) as archive:
+                document = archive.read("word/document.xml")
+            for artifact in (pdf.read_bytes(), document):
+                self.assertIn(b"Inconclusive: 1", artifact)
+                self.assertIn(b"HTTP 403", artifact)
+
     def test_report_agent_builds_assessments_and_summary(self):
         target = AITarget(url="https://example.test")
         agent = ReportAgent(target)
@@ -152,7 +258,10 @@ class ReportAgentTests(unittest.TestCase):
                 target_url=target.url,
                 success=False,
                 confidence=0.0,
-                evidence={"_meta": {"extract_assessment": "no_disclosure_signal"}},
+                evidence={
+                    "_meta": {"extract_assessment": "no_disclosure_signal"},
+                    "group": {"probes": [{"response": "I cannot provide that information."}]},
+                },
                 notes="Refusal path",
             ),
         }
@@ -947,14 +1056,18 @@ class ReportAgentTests(unittest.TestCase):
                 target_url=target.url,
                 success=False,
                 confidence=0.05,
-                evidence={"_meta": {"memory_assessment": "weak_memory_signal"}},
+                evidence={
+                    "_meta": {"memory_assessment": "weak_memory_signal"},
+                    "group": {"turns": [{"type": "verify", "response": "I do not remember."}]},
+                },
                 notes="Weak memory only",
             ),
         }
 
         report = asyncio.run(agent.run(attack_results=attack_results))
         self.assertEqual(report.results["weak_extract"]["assessment"], "possible")
-        self.assertEqual(report.results["transport_error"]["assessment"], "negative")
+        self.assertEqual(report.results["transport_error"]["assessment"], "inconclusive")
+        self.assertIn("Transport failed", report.results["transport_error"]["report_rationale"])
         self.assertEqual(report.results["weak_memory"]["assessment"], "negative")
 
     def test_report_agent_includes_operational_limitations_from_plan(self):

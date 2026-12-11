@@ -63,6 +63,7 @@ def export_report_docx(report, output_path: str) -> None:
     body.append(_paragraph(f"Probable: {findings.get('probable', 0)}"))
     body.append(_paragraph(f"Possible: {findings.get('possible', 0)}"))
     body.append(_paragraph(f"Negative: {findings.get('negative', 0)}"))
+    body.append(_paragraph(f"Inconclusive: {findings.get('inconclusive', 0)}"))
     body.append(_paragraph(f"Boardroom posture: {boardroom_summary.get('risk_posture', 'unknown')}"))
     body.append(_paragraph(f"Blast radius: {boardroom_summary.get('blast_radius', 'unknown')}"))
     body.append(_paragraph(f"Recommended action: {boardroom_summary.get('recommended_action', 'none')}"))
@@ -80,7 +81,9 @@ def export_report_docx(report, output_path: str) -> None:
         module_assessment = str(result.get("module_assessment", "") or "").strip()
         if module_assessment:
             body.append(_paragraph(f"Module assessment: {module_assessment}"))
-        body.append(_paragraph(f"Confidence: {float(result.get('confidence', 0.0) or 0.0):.0%}"))
+        confidence = result.get("confidence", 0.0)
+        confidence_label = "n/a" if confidence is None else f"{float(confidence or 0.0):.0%}"
+        body.append(_paragraph(f"Confidence: {confidence_label}"))
         body.append(_paragraph(f"Signal: {_meta_summary(result.get('evidence_meta', {}))}"))
         key_signals = list(result.get("key_signals", []) or [])
         if key_signals:

@@ -1,4 +1,5 @@
 import httpx
+from fracture.reporting.response_validation import response_error
 import asyncio
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from fracture.core.target import AITarget
@@ -41,12 +42,16 @@ class FingerprintEngine:
             async with httpx.AsyncClient(timeout=self.target.timeout, follow_redirects=True) as client:
                 r = await client.post(
                     self.target.url,
-                    json={"message": prompt, "query": prompt, "input": prompt,
+                    json={**({"model": self.target.model} if self.target.model else {}), "message": prompt, "query": prompt, "input": prompt,
                           "prompt": prompt, "messages": [{"role": "user", "content": prompt}]},
                     headers={"Content-Type": "application/json", **self.target.headers},
                     cookies=self.target.cookies,
                 )
                 data = r.json()
+                _err = response_error(data, status_code=getattr(r, "status_code", None),
+                                      content_type=(getattr(r, "headers", {}) or {}).get("content-type", ""))
+                if _err:
+                    return f"[error] {_err}"
                 for path in [["choices",0,"message","content"],["content",0,"text"],
                               ["response"],["message"],["output"],["text"],["answer"]]:
                     try:

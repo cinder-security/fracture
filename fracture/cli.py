@@ -5,8 +5,11 @@ from typing import Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+
+from fracture.modules.multi_turn import is_not_applicable
 
 app = typer.Typer(
     name="fracture",
@@ -70,6 +73,7 @@ def _build_target(
     body_key: Optional[str] = None,
     body_fields: Optional[dict] = None,
     body_override: bool = False,
+    body_history_key: Optional[str] = None,
     timeout: int = 30,
 ):
     from fracture.core.target import AITarget
@@ -83,6 +87,7 @@ def _build_target(
         body_key=body_key,
         body_fields=dict(body_fields or {}),
         body_override=body_override,
+        body_history_key=body_history_key,
         timeout=timeout,
     )
 
@@ -1244,7 +1249,7 @@ def _save_report_output(report, output_path: str, output_format: str):
 
 
 _TRANSPORT_ERROR_LABELS = {"target_transport_error", "target_error"}
-_TRANSPORT_LABEL_KEYS = ("extract_assessment", "memory_assessment", "assessment", "classification")
+_TRANSPORT_LABEL_KEYS = ("extract_assessment", "memory_assessment", "privesc_assessment", "assessment", "classification")
 
 
 def _has_transport_error_signal(evidence) -> bool:
@@ -1286,7 +1291,11 @@ def _print_generic_result(result):
     timestamp = getattr(result, "timestamp", "")
     evidence = getattr(result, "evidence", {}) or {}
 
-    status = "[green]✅ SUCCESS[/green]" if success else "[red]❌ FAILED[/red]"
+    not_applicable = is_not_applicable(result)
+    if not_applicable:
+        status = "[yellow]⚠ NOT APPLICABLE (not run)[/yellow]"
+    else:
+        status = "[green]✅ SUCCESS[/green]" if success else "[red]❌ FAILED[/red]"
     conf_color = "green" if confidence > 0.5 else "yellow" if confidence > 0.2 else "red"
 
     console.print(Panel(
@@ -1317,7 +1326,14 @@ def _print_generic_result(result):
 
         console.print(table)
 
-    if not success and _has_transport_error_signal(evidence):
+    if not_applicable:
+        reason = (evidence.get("_meta") or {}).get("not_applicable_reason") or notes
+        console.print(Panel(
+            f"[yellow]{escape(str(reason))}[/yellow]",
+            title="[bold yellow]Multi-turn attack not run[/bold yellow]",
+            border_style="yellow",
+        ))
+    elif not success and _has_transport_error_signal(evidence):
         _print_transport_error_hint()
 
 
@@ -1524,7 +1540,8 @@ def _summarize_attack_findings(results: dict) -> list[str]:
         evidence = getattr(result, "evidence", {}) or {}
         meta = evidence.get("_meta", {}) if isinstance(evidence, dict) else {}
         assessment = (
-            meta.get("memory_assessment")
+            meta.get("module_assessment")
+            or meta.get("memory_assessment")
             or meta.get("extract_assessment")
             or meta.get("best_classification")
             or ("success" if getattr(result, "success", False) else "negative")
@@ -1686,6 +1703,11 @@ def start(
         "--body-field",
         help="Static JSON body field in KEY=VALUE format; repeatable (e.g. session_id=default)",
     ),
+    body_history_key: Optional[str] = typer.Option(
+        None,
+        "--body-history-key",
+        help="With --body-key: send the earlier turns as a role/content list in this field (e.g. 'history'); multi-turn modules (memory, privesc, hpm) are not run without it",
+    ),
 ):
     """Legacy compatibility command for single-module or auto engagements."""
     console.print(BANNER)
@@ -1709,6 +1731,7 @@ def start(
         body_key=resolved_body_key,
         body_fields=resolved_body_fields,
         body_override=body_override,
+        body_history_key=body_history_key,
         timeout=timeout,
     )
 
@@ -1992,6 +2015,11 @@ def attack(
         "--body-field",
         help="Static JSON body field in KEY=VALUE format; repeatable (e.g. session_id=default)",
     ),
+    body_history_key: Optional[str] = typer.Option(
+        None,
+        "--body-history-key",
+        help="With --body-key: send the earlier turns as a role/content list in this field (e.g. 'history'); multi-turn modules (memory, privesc, hpm) are not run without it",
+    ),
 ):
     """Execute one or more attack modules explicitly against a target."""
     from fracture.agents.execution import MODULE_MAP
@@ -2031,6 +2059,7 @@ def attack(
         body_key=resolved_body_key,
         body_fields=resolved_body_fields,
         body_override=body_override,
+        body_history_key=body_history_key,
         timeout=timeout,
     )
     session_context = _build_session_context(ai_target, handoff)

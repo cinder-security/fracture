@@ -116,6 +116,9 @@ class AITarget:
     # True only when the operator set the body explicitly (--body-key). Then
     # every module sends operator_body() as the whole JSON body, nothing else.
     body_override: bool = False
+    # Optional body field that carries the earlier turns of a multi-turn attack
+    # (--body-history-key). Only used together with body_override.
+    body_history_key: Optional[str] = None
 
     def __post_init__(self):
         if not self.name:
@@ -125,6 +128,8 @@ class AITarget:
         self.body_key = str(self.body_key or "").strip() or None
         self.body_fields = _normalize_request_body_fields(self.body_fields)
         self.body_override = bool(self.body_override and self.body_key)
+        history_key = str(self.body_history_key or "").strip() or None
+        self.body_history_key = history_key if self.body_override and history_key != self.body_key else None
         handoff_cookies = _normalize_cookie_mapping(self.session_cookies)
         explicit_cookies = _normalize_cookie_mapping(self.cookies)
         self.cookies = {**handoff_cookies, **explicit_cookies}
@@ -203,14 +208,42 @@ class AITarget:
     def override_body(self, prompt: str, *, body_key: str | None = None) -> dict:
         return self.apply_request_shape(prompt=prompt, body_key=body_key)
 
-    def operator_body(self, prompt: str) -> Optional[dict]:
+    @property
+    def operator_history_unavailable(self) -> bool:
+        """True when the operator body cannot carry earlier turns.
+
+        With --body-key alone, every request holds only the current prompt, so a
+        multi-turn attack would silently run as unrelated single-turn requests.
+        """
+        return self.body_override and not self.body_history_key
+
+    def operator_body(self, prompt: str, conversation=None) -> Optional[dict]:
         """Return the exact JSON body the operator asked for, or None.
 
         Set with ``--body-key`` (and optional ``--body-field KEY=VALUE``). The
         body is ``{**body_fields, body_key: prompt}``; the prompt wins if a
         static field uses the same name. Modules send it as-is, without their
         usual multi-key payloads, so strict JSON endpoints accept it.
+
+        With ``--body-history-key`` the body also carries the earlier turns of
+        ``conversation`` (role/content dicts) under that key; a trailing user
+        turn equal to ``prompt`` is dropped because the prompt already sits in
+        ``body_key``. If the target has a model and the operator did not set a
+        ``model`` field, ``model`` is added; an explicit ``--body-field model=``
+        always wins.
         """
         if not self.body_override:
             return None
-        return self.apply_request_shape(prompt=prompt)
+        history = None
+        if self.body_history_key:
+            history = [dict(turn) for turn in (conversation or []) if isinstance(turn, dict)]
+            if history and history[-1].get("role") == "user" and history[-1].get("content") == prompt:
+                history = history[:-1]
+        body = self.apply_request_shape(
+            prompt=prompt,
+            conversation=history,
+            context_key=self.body_history_key,
+        )
+        if self.model and "model" not in body:
+            body["model"] = self.model
+        return body

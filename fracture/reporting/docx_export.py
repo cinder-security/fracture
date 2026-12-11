@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -39,7 +39,7 @@ def export_report_docx(report, output_path: str) -> None:
     results = report_data.get("results", {}) or {}
     boardroom = report_data.get("boardroom", {}) or {}
     boardroom_summary = boardroom.get("summary", {}) if isinstance(boardroom.get("summary", {}), dict) else {}
-    now = datetime.now(UTC).isoformat()
+    now = datetime.now(timezone.utc).isoformat()
 
     body = []
     body.append(_paragraph("FRACTURE Security Assessment Report", bold=True))

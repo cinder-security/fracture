@@ -9,7 +9,7 @@ Status: FRACTURE CLI v1 is feature-complete for the current operator workflow. T
 ## Install
 
 ```bash
-pip install cinder-fracture
+pip install git+https://github.com/cinder-security/fracture
 ```
 
 For `fracture scan --mode phantomtwin`, install the browser runtime in the active environment:

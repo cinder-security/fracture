@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -165,7 +165,7 @@ def load_control_center_bundle(
     resolved_workspace = str(Path(workspace).resolve()) if workspace else None
 
     return {
-        "generated_at": datetime.now(UTC).isoformat(),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "workspace": resolved_workspace,
         "demo_workspace": bool(resolved_workspace and Path(resolved_workspace) == DEMO_WORKSPACE_PATH.resolve()),
         "artifacts": {

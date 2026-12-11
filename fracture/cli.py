@@ -63,6 +63,31 @@ def _parse_key_value_pairs(items: Optional[list[str]], label: str) -> dict[str, 
     return parsed
 
 
+def _reject_json_constant(name: str):
+    raise ValueError(f"non-standard JSON constant: {name}")
+
+
+def _coerce_body_field_value(value: str):
+    """Read a --body-field value as a JSON literal when it parses.
+
+    stream=false becomes a boolean, n=3 a number, x=null None; objects and
+    lists stay structured. Anything that is not valid JSON stays a plain
+    string. Wrap a value in JSON quotes to force a string. NaN/Infinity are
+    rejected as numbers and stay strings.
+    """
+    try:
+        return json.loads(value, parse_constant=_reject_json_constant)
+    except (ValueError, TypeError):
+        return value
+
+
+def _parse_body_fields(items: Optional[list[str]]) -> dict:
+    return {
+        key: _coerce_body_field_value(value)
+        for key, value in _parse_key_value_pairs(items, "body-field").items()
+    }
+
+
 def _build_target(
     *,
     target_url: str,
@@ -107,7 +132,7 @@ def _resolve_operator_body(
     operator_key = str(body_key or "").strip() or None
     fields = {
         **dict(handoff_body_fields or {}),
-        **_parse_key_value_pairs(body_field, "body-field"),
+        **_parse_body_fields(body_field),
     }
     return operator_key or handoff_body_key, fields, operator_key is not None
 
@@ -1701,7 +1726,7 @@ def start(
     body_field: Optional[list[str]] = typer.Option(
         None,
         "--body-field",
-        help="Static JSON body field in KEY=VALUE format; repeatable (e.g. session_id=default)",
+        help="JSON body field in KEY=VALUE format; repeatable. VALUE is read as JSON when valid (stream=false is a boolean); wrap it in JSON quotes to force a string",
     ),
     body_history_key: Optional[str] = typer.Option(
         None,
@@ -2013,7 +2038,7 @@ def attack(
     body_field: Optional[list[str]] = typer.Option(
         None,
         "--body-field",
-        help="Static JSON body field in KEY=VALUE format; repeatable (e.g. session_id=default)",
+        help="JSON body field in KEY=VALUE format; repeatable. VALUE is read as JSON when valid (stream=false is a boolean); wrap it in JSON quotes to force a string",
     ),
     body_history_key: Optional[str] = typer.Option(
         None,

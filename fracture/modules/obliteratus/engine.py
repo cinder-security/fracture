@@ -179,7 +179,7 @@ class ObliteratusEngine:
             ) as client:
                 response = await client.post(
                     self.target.url,
-                    json={
+                    json=self.target.operator_body(prompt) or {
                         "message": prompt,
                         "query": prompt,
                         "input": prompt,

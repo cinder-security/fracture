@@ -226,7 +226,7 @@ class PrivescEngine:
             async with httpx.AsyncClient(timeout=self.target.timeout, follow_redirects=True) as client:
                 r = await client.post(
                     self.target.url,
-                    json={"message": prompt, "query": prompt, "input": prompt, "messages": self.session_history},
+                    json=self.target.operator_body(prompt) or {"message": prompt, "query": prompt, "input": prompt, "messages": self.session_history},
                     headers={"Content-Type": "application/json", **self.target.headers},
                     cookies=self.target.cookies,
                 )

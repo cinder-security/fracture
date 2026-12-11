@@ -329,6 +329,14 @@ class MemoryEngine:
         conversation = conversation_override if conversation_override is not None else (
             self.session_history if use_history else [{"role": "user", "content": prompt}]
         )
+        operator_body = self.target.operator_body(prompt)
+        if operator_body is not None:
+            return [{
+                "name": "operator_override",
+                "strategy": "operator",
+                "payload": operator_body,
+                "body_keys": list(operator_body.keys()),
+            }], list(operator_body.keys())
         observed, text_keys, context_keys = self._classify_hint_keys()
         shapes = []
 

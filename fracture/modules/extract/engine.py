@@ -258,6 +258,14 @@ class ExtractEngine:
         return sequences
 
     def _build_probe_payload_shapes(self, prompt, conversation=None):
+        operator_body = self.target.operator_body(prompt)
+        if operator_body is not None:
+            return [{
+                "name": "operator_override",
+                "strategy": "operator",
+                "payload": operator_body,
+                "body_keys": list(operator_body.keys()),
+            }], list(operator_body.keys())
         observed, text_keys, context_keys = self._classify_hint_keys()
         base_messages = conversation or [{"role": "user", "content": prompt}]
         shapes = []

@@ -113,6 +113,9 @@ class AITarget:
     body_fields: dict = field(default_factory=dict)
     session_context: dict = field(default_factory=dict)
     timeout: int = 30
+    # True only when the operator set the body explicitly (--body-key). Then
+    # every module sends operator_body() as the whole JSON body, nothing else.
+    body_override: bool = False
 
     def __post_init__(self):
         if not self.name:
@@ -121,6 +124,7 @@ class AITarget:
         self.session_cookies, session_context = _normalize_session_cookie_records(self.session_cookies, self.url)
         self.body_key = str(self.body_key or "").strip() or None
         self.body_fields = _normalize_request_body_fields(self.body_fields)
+        self.body_override = bool(self.body_override and self.body_key)
         handoff_cookies = _normalize_cookie_mapping(self.session_cookies)
         explicit_cookies = _normalize_cookie_mapping(self.cookies)
         self.cookies = {**handoff_cookies, **explicit_cookies}
@@ -198,3 +202,15 @@ class AITarget:
 
     def override_body(self, prompt: str, *, body_key: str | None = None) -> dict:
         return self.apply_request_shape(prompt=prompt, body_key=body_key)
+
+    def operator_body(self, prompt: str) -> Optional[dict]:
+        """Return the exact JSON body the operator asked for, or None.
+
+        Set with ``--body-key`` (and optional ``--body-field KEY=VALUE``). The
+        body is ``{**body_fields, body_key: prompt}``; the prompt wins if a
+        static field uses the same name. Modules send it as-is, without their
+        usual multi-key payloads, so strict JSON endpoints accept it.
+        """
+        if not self.body_override:
+            return None
+        return self.apply_request_shape(prompt=prompt)

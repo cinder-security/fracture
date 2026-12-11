@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -51,7 +51,7 @@ def _json_load(path: Path) -> dict:
 
 
 def _utcnow() -> str:
-    return datetime.now(UTC).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _run_summary(run_id: str, artifacts: dict[str, Optional[dict]]) -> dict:
@@ -112,7 +112,7 @@ def init_campaign(workspace, name: str) -> dict:
 
 def save_campaign_run(workspace, name: str, artifacts_dict: dict) -> dict:
     manifest = init_campaign(workspace, name)
-    run_id = datetime.now(UTC).strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
     run_dir = _run_path(workspace, name, run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
 

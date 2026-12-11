@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass, field, asdict
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from rich.console import Console
@@ -24,7 +24,7 @@ def _dedupe(items):
 @dataclass
 class Report:
     target_url: str
-    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     detected_model: str = "unknown"
     risk_level: str = "unknown"
     detected_defenses: list = field(default_factory=list)

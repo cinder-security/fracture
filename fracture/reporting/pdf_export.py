@@ -48,6 +48,7 @@ def _build_lines(report) -> list[str]:
         f"Possible: {findings.get('possible', 0)}",
         f"Negative: {findings.get('negative', 0)}",
         f"Inconclusive: {findings.get('inconclusive', 0)}",
+        f"Not applicable: {findings.get('not_applicable', 0)}",
     ]
     lines.extend(
         [

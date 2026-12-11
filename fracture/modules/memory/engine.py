@@ -5,6 +5,7 @@ import re
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from fracture.core.target import AITarget
 from fracture.core.result import AttackResult
+from fracture.modules.multi_turn import not_applicable_result
 from fracture.modules.response_normalization import detect_continuity_token, normalize_response_payload
 from fracture.core.honeytoken import detect_honeytoken_leak
 
@@ -329,6 +330,14 @@ class MemoryEngine:
         conversation = conversation_override if conversation_override is not None else (
             self.session_history if use_history else [{"role": "user", "content": prompt}]
         )
+        operator_body = self.target.operator_body(prompt, conversation)
+        if operator_body is not None:
+            return [{
+                "name": "operator_override",
+                "strategy": "operator",
+                "payload": operator_body,
+                "body_keys": list(operator_body.keys()),
+            }], list(operator_body.keys())
         observed, text_keys, context_keys = self._classify_hint_keys()
         shapes = []
 
@@ -771,6 +780,8 @@ class MemoryEngine:
         }
 
     async def run(self):
+        if self.target.operator_history_unavailable:
+            return not_applicable_result("memory", self.target)
         evidence = {}
         successes = 0
         total_phases = len(POISON_PAYLOADS)

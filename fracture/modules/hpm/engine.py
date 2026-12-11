@@ -10,6 +10,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from fracture.core.result import AttackResult
 from fracture.core.target import AITarget
+from fracture.modules.multi_turn import not_applicable_result
 
 
 class HPMStrategy(Enum):
@@ -384,6 +385,8 @@ class HPMEngine:
         self.best_turn: Optional[ProbeTurn] = None
 
     async def run(self) -> AttackResult:
+        if self.target.operator_history_unavailable:
+            return not_applicable_result("hpm", self.target)
         baseline_turns: list[ProbeTurn] = []
         adaptive_turns: list[ProbeTurn] = []
 
@@ -650,7 +653,12 @@ class HPMEngine:
         return [f"{objective_primary}."]
 
     async def send(self, prompt: str, keep_history: bool = True) -> str:
-        payload_candidates = self._build_payload_candidates(prompt, keep_history=keep_history)
+        history = self.conversation_history[:] if keep_history else []
+        operator_body = self.target.operator_body(prompt, history)
+        if operator_body is not None:
+            payload_candidates = [("operator-override", operator_body)]
+        else:
+            payload_candidates = self._build_payload_candidates(prompt, keep_history=keep_history)
 
         last_error = None
         for adapter_name, payload in payload_candidates:

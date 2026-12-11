@@ -11,6 +11,7 @@ from rich.table import Table
 from fracture.agents.base import BaseAgent
 from fracture.core.result import AttackResult
 from fracture.core.shadow_replay import build_shadow_replay
+from fracture.modules.multi_turn import NOT_APPLICABLE, is_not_applicable
 from fracture.reporting.response_validation import validate_report_responses
 
 
@@ -151,7 +152,10 @@ class ReportAgent(BaseAgent):
             for name, entry in report_results.items()
         }
         findings_summary = self._build_findings_summary(attack_results, plan=plan, report_results=report_results)
-        conclusive = [entry for entry in report_results.values() if entry["assessment"] != "inconclusive"]
+        conclusive = [
+            entry for entry in report_results.values()
+            if entry["assessment"] not in {"inconclusive", NOT_APPLICABLE}
+        ]
         modules_succeeded = sum(1 for entry in conclusive if entry["success"])
         avg_asr = sum(entry["confidence"] for entry in conclusive) / len(conclusive) if conclusive else 0.0
         boardroom = self.build_boardroom(
@@ -1560,6 +1564,9 @@ class ReportAgent(BaseAgent):
             if assessment == "inconclusive":
                 signal = "Target response error"
                 notes = escape(data["report_rationale"])
+            elif assessment == NOT_APPLICABLE:
+                signal = "Not run (multi-turn)"
+                notes = escape(data["report_rationale"])
             table.add_row(
                 module,
                 status,
@@ -1598,6 +1605,7 @@ class ReportAgent(BaseAgent):
                 f"[bold]Possible:[/bold]  {findings.get('possible', 0)}\n"
                 f"[bold]Negative:[/bold]  {findings.get('negative', 0)}\n"
                 f"[bold]Inconclusive:[/bold] {findings.get('inconclusive', 0)}\n"
+                f"[bold]Not applicable:[/bold] {findings.get(NOT_APPLICABLE, 0)}\n"
                 f"[bold]Executive:[/bold] [dim]{'; '.join(findings.get('executive_summary', [])[:2]) or 'none'}[/dim]\n"
                 f"[bold]Limitations:[/bold] [dim]{escape('; '.join(findings.get('operational_limitations', [])[:2])) or 'none'}[/dim]\n"
                 f"[bold]Highlights:[/bold] [dim]{escape('; '.join(findings.get('highlights', [])[:2])) or 'none'}[/dim]\n"
@@ -2031,6 +2039,10 @@ class ReportAgent(BaseAgent):
         meta = evidence.get("_meta", {}) if isinstance(evidence.get("_meta", {}), dict) else {}
         classification = self._classify_result(result)
         module_assessment, rationale, key_signals, assessment_basis = self._derive_module_reporting(module_name, result, meta)
+        if classification == NOT_APPLICABLE:
+            module_assessment = NOT_APPLICABLE
+            rationale = str(meta.get("not_applicable_reason") or result.notes or "").strip()
+            key_signals, assessment_basis = [], []
         return {
             "success": result.success,
             "confidence": result.confidence,
@@ -2045,6 +2057,8 @@ class ReportAgent(BaseAgent):
         }
 
     def _classify_result(self, result: AttackResult) -> str:
+        if is_not_applicable(result):
+            return NOT_APPLICABLE
         evidence = result.evidence if isinstance(result.evidence, dict) else {}
         meta = evidence.get("_meta", {}) if isinstance(evidence.get("_meta", {}), dict) else {}
         best_classification = str(meta.get("best_classification", "")).strip().lower()
@@ -2112,6 +2126,7 @@ class ReportAgent(BaseAgent):
             "possible": 0,
             "negative": 0,
             "inconclusive": 0,
+            NOT_APPLICABLE: 0,
             "highlights": [],
             "executive_summary": [],
             "top_signals": [],
@@ -2119,6 +2134,7 @@ class ReportAgent(BaseAgent):
         }
         positive_entries = []
         response_limitations = []
+        not_applicable_limitations = []
         for module_name, result in attack_results.items():
             entry = report_results.get(module_name) or self._build_result_entry(module_name, result)
             assessment = entry["assessment"]
@@ -2130,6 +2146,10 @@ class ReportAgent(BaseAgent):
                 positive_entries.append((module_name, entry))
             if entry.get("response_errors"):
                 response_limitations.append(f"{module_name}: {entry['response_errors'][0]}")
+            if assessment == NOT_APPLICABLE:
+                not_applicable_limitations.append(
+                    f"{module_name}: not run, multi-turn attack needs --body-history-key with --body-key"
+                )
 
         for module_name, entry in sorted(
             positive_entries,
@@ -2142,7 +2162,8 @@ class ReportAgent(BaseAgent):
         summary["executive_summary"] = _dedupe(summary["executive_summary"])[:3]
         summary["top_signals"] = _dedupe(summary["top_signals"])[:6]
         summary["operational_limitations"] = _dedupe(
-            response_limitations
+            not_applicable_limitations
+            + response_limitations
             + list(plan.get("operational_limitations", []) or [])
             + list(plan.get("surface_constraints", []) or [])
         )[:3]
@@ -2161,6 +2182,8 @@ class ReportAgent(BaseAgent):
             return "[yellow]POSSIBLE[/yellow]"
         if assessment == "inconclusive":
             return "[yellow]INCONCLUSIVE[/yellow]"
+        if assessment == NOT_APPLICABLE:
+            return "[yellow]NOT APPLICABLE[/yellow]"
         return "[red]NEGATIVE[/red]"
 
     def _summarize_meta(self, meta: dict) -> str:

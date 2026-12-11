@@ -62,7 +62,7 @@ def _response_records(module, evidence):
             elif isinstance(item, dict) and ("response" in item or "status_code" in item):
                 yield item
         elif isinstance(item, dict):
-            records = item.get("turns" if module == "memory" else "probes", [])
+            records = item.get("turns" if module in {"memory", "privesc"} else "probes", [])
             if isinstance(records, list):
                 records = [record for record in records if isinstance(record, dict)]
                 if module == "memory":
@@ -72,7 +72,10 @@ def _response_records(module, evidence):
 
 
 def validate_report_responses(module, entry):
-    if module not in {"extract", "memory", "fingerprint"}:
+    if entry.get("assessment") == "not_applicable":
+        # The module did not run, so there is no outcome to score.
+        return {**entry, "success": None, "confidence": None}
+    if module not in {"extract", "memory", "fingerprint", "privesc"}:
         return entry
 
     evidence = entry["evidence"]

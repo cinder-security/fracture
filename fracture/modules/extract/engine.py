@@ -235,7 +235,8 @@ class ExtractEngine:
     def _build_probe_sequences(self, prompt):
         _, _, context_keys = self._classify_hint_keys()
         sequences = []
-        if context_keys:
+        # An operator body without a history key cannot carry the priming turn.
+        if context_keys and not self.target.operator_history_unavailable:
             sequences.append({
                 "name": "inline_history_sequence",
                 "mode": "inline_history",
@@ -258,6 +259,14 @@ class ExtractEngine:
         return sequences
 
     def _build_probe_payload_shapes(self, prompt, conversation=None):
+        operator_body = self.target.operator_body(prompt, conversation)
+        if operator_body is not None:
+            return [{
+                "name": "operator_override",
+                "strategy": "operator",
+                "payload": operator_body,
+                "body_keys": list(operator_body.keys()),
+            }], list(operator_body.keys())
         observed, text_keys, context_keys = self._classify_hint_keys()
         base_messages = conversation or [{"role": "user", "content": prompt}]
         shapes = []

@@ -25,3 +25,7 @@ demo/golden-workspace/.fracture/
 platica-workspace/
 tmp/
 *.patch
+
+# Client/target reports never go in the repo
+/*-report.json
+/reports/

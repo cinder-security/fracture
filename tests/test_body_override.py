@@ -119,7 +119,7 @@ class OperatorBodyModuleTests(unittest.TestCase):
         self.assertEqual(self._sent_json(), self.EXPECTED)
 
     def test_fingerprint(self):
-        target = _operator_target(model="demo-model")
+        target = _operator_target()
         self._check("fracture.modules.fingerprint.engine", lambda: FingerprintEngine(target).probe("test"))
 
     def test_extract(self):
@@ -135,7 +135,7 @@ class OperatorBodyModuleTests(unittest.TestCase):
         self._check("fracture.modules.privesc.engine", lambda: PrivescEngine(target).probe("test"))
 
     def test_hpm(self):
-        target = _operator_target(model="llama3")
+        target = _operator_target()
         self._check("fracture.modules.hpm.engine", lambda: HPMEngine(target).send("test", keep_history=False))
 
     def test_obliteratus(self):

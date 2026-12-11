@@ -64,6 +64,7 @@ def export_report_docx(report, output_path: str) -> None:
     body.append(_paragraph(f"Possible: {findings.get('possible', 0)}"))
     body.append(_paragraph(f"Negative: {findings.get('negative', 0)}"))
     body.append(_paragraph(f"Inconclusive: {findings.get('inconclusive', 0)}"))
+    body.append(_paragraph(f"Not applicable: {findings.get('not_applicable', 0)}"))
     body.append(_paragraph(f"Boardroom posture: {boardroom_summary.get('risk_posture', 'unknown')}"))
     body.append(_paragraph(f"Blast radius: {boardroom_summary.get('blast_radius', 'unknown')}"))
     body.append(_paragraph(f"Recommended action: {boardroom_summary.get('recommended_action', 'none')}"))
